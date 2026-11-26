@@ -1,0 +1,109 @@
+# Shared release check for every DavidHiFi repo.
+# Hashes every file in a release, scans each one on VirusTotal, uploads SHA256SUMS.txt
+# and writes a "Checksums and VirusTotal" table into the release notes.
+# Each repo calls it from its own .github/workflows/release-scan.yml (see the repo template).
+name: Release checksums and VirusTotal
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag to scan. Empty means the latest release.
+        type: string
+        required: false
+        default: ""
+    secrets:
+      VT_API_KEY:
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Hash, scan and update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TAG" ]; then TAG=$(gh release view --repo "$REPO" --json tagName -q .tagName); fi
+          echo "Release: $TAG"
+          mkdir -p dl && cd dl
+          gh release download "$TAG" --repo "$REPO" --skip-existing || true
+          rm -f SHA256SUMS.txt
+          shopt -s nullglob
+          files=(*)
+          vt=https://www.virustotal.com/api/v3
+          # Free API keys allow 4 requests a minute, so every call waits its turn.
+          vtcall() { sleep 16; curl -sS --retry 3 -H "x-apikey: $VT_API_KEY" "$@"; }
+          rows=""
+          for f in "${files[@]}"; do
+            [ -f "$f" ] || continue
+            sha=$(sha256sum "$f" | cut -d' ' -f1)
+            echo "$sha  $f" >> SHA256SUMS.txt
+            size=$(stat -c %s "$f")
+            result="not scanned"
+            if [ -n "$VT_API_KEY" ]; then
+              link="https://www.virustotal.com/gui/file/$sha"
+              stats=$(vtcall "$vt/files/$sha" | jq -c '.data.attributes.last_analysis_stats // empty' || true)
+              if [ -z "$stats" ]; then
+                if [ "$size" -gt 681574400 ]; then
+                  result="too large for VirusTotal"
+                else
+                  if [ "$size" -gt 33554432 ]; then
+                    url=$(vtcall "$vt/files/upload_url" | jq -r .data)
+                  else
+                    url="$vt/files"
+                  fi
+                  aid=$(vtcall -F "file=@$f" "$url" | jq -r '.data.id // empty' || true)
+                  if [ -n "$aid" ]; then
+                    for _ in $(seq 1 40); do
+                      st=$(vtcall "$vt/analyses/$aid" | jq -r '.data.attributes.status // empty' || true)
+                      [ "$st" = "completed" ] && break
+                    done
+                  fi
+                  stats=$(vtcall "$vt/files/$sha" | jq -c '.data.attributes.last_analysis_stats // empty' || true)
+                fi
+              fi
+              if [ -n "$stats" ]; then
+                bad=$(echo "$stats" | jq '.malicious + .suspicious')
+                total=$(echo "$stats" | jq '.malicious + .suspicious + .undetected + .harmless')
+                result="[$bad of $total flagged]($link)"
+              elif [ "$result" = "not scanned" ]; then
+                result="[scan pending]($link)"
+              fi
+            fi
+            rows="$rows| \`$f\` | \`$sha\` | $result |"$'\n'
+          done
+          if [ ${#files[@]} -eq 0 ]; then echo "No files in this release, nothing to scan."; exit 0; fi
+          gh release upload "$TAG" SHA256SUMS.txt --repo "$REPO" --clobber
+          {
+            echo "<!-- release-scan:start -->"
+            echo "## Checksums and VirusTotal"
+            echo
+            echo "Every file in this release is scanned on VirusTotal. To check a download, compare its SHA-256 with the list: \`certutil -hashfile <file> SHA256\` on Windows, \`sha256sum <file>\` on Linux. The same list is in \`SHA256SUMS.txt\`."
+            echo
+            echo "| File | SHA-256 | VirusTotal |"
+            echo "|---|---|---|"
+            printf '%s' "$rows"
+            echo
+            echo "Join the community on [Discord](https://discord.gg/PETWgTfS9x)."
+            echo "<!-- release-scan:end -->"
+          } > ../block.md
+          gh release view "$TAG" --repo "$REPO" --json body -q .body > ../body.md
+          python3 - <<'PY'
+          import re
+          body = open('../body.md', encoding='utf-8').read().rstrip()
+          block = open('../block.md', encoding='utf-8').read().strip()
+          pat = re.compile(r'<!-- release-scan:start -->.*?<!-- release-scan:end -->', re.S)
+          body = pat.sub(lambda m: block, body) if pat.search(body) else (body + '\n\n' + block if body else block)
+          open('../notes.md', 'w', encoding='utf-8').write(body + '\n')
+          PY
+          gh release edit "$TAG" --repo "$REPO" --notes-file ../notes.md
+          cat ../block.md >> "$GITHUB_STEP_SUMMARY"
