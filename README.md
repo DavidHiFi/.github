@@ -7,8 +7,6 @@
 <h6>
   <a href="#what-is-here">What's here</a>
   ·
-  <a href="https://discord.gg/PETWgTfS9x">Discord</a>
-  ·
   <a href="https://github.com/DavidHiFi">Profile</a>
 </h6>
 
@@ -18,7 +16,9 @@
 
 <p>This repo holds the shared defaults GitHub reads for the whole account: the Sponsor button, the security policy, the shared release-scan workflow and the Mocha colour bar every README uses.</p>
 
+<p>
 <a href="https://discord.gg/PETWgTfS9x"><img src="https://img.shields.io/badge/join%20the%20discord-Davey%20Jones'%20Locker-b4befe?style=for-the-badge&colorA=313244&logo=discord&logoColor=cdd6f4" alt="Join the Discord server" height="40"></a>
+</p>
 
 </div>
 
